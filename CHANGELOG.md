@@ -6,7 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased] — `feat/reporting-dashboard` (2026-12-03)
+## [Unreleased] — `feat/backfill-and-docs` (2026-12-03)
+
+Completed **Phase 7 — Full 200-Day Backfill (`2026-01-01` – `2026-07-19`), Idempotency Verification, Holdout Readiness, and Final Documentation**.
+
+### Added
+
+- **`scripts/run_backfill.py`**: Reusable single-JVM Medallion backfill and idempotency verification runner supporting both vectorized `--mode bulk` (full historical ranges reusing exact Bronze/Silver/Gold schemas and transforms plus batched per-day `quarantine_ratio` audit logging) and `--mode daily` (incremental day-by-day execution for the 70-day holdout `2026-07-20` – `2026-09-27`), plus `--verify-idempotency-date` double-pass verification across all 38 Delta tables.
+- **`write_delta_partition_range` & `write_quarantine_range` (`spark_jobs/common/io.py`)**: Contiguous `_batch_date` range replacement helpers with unit tests in `tests/test_common_io.py`, plus opt-in `start_batch_date` range support in `transform_timesheets.py`, `transform_invoices_expenses.py`, and `transform_crm_events.py` (100% backward-compatible with daily runs).
+
+### Changed
+
+- **`docs/runbook.md`**: Completed all sections with verified 14-day and 200-day backfill commands & timings (`711.19s` total), exact 38-table idempotency verification procedure & observed counts, 70-day holdout instructions, and project troubleshooting notes (`umask 000`, `spark.driver.bindAddress`, weekend `fx_rates`, `snapshotPartitions`, Streamlit cache refresh).
+- **`docs/architecture.md` & `README.md`**: Updated status headers, atomic Delta `MERGE` audit logging description, `gold_hr_survey_comments` contract entry, valid-first `expenses` tie-breaker, and project quickstart instructions.
+
+### Verified
+
+- **Full 200-day backfill (`2026-01-01` – `2026-07-19`)** on Spark cluster (`app-20261203134334-0002`, `711.19s`): populated all 38 Delta tables (`240,000` employee snapshots → `1,399` SCD2 versions; `1,200` daily FX rows; `370,596` valid / `90,710` quarantined timesheets incl. `4,035` zombies; `61,832` valid / `648` orphan invoices; `92,264` expenses; `601,497` CRM events with `VIP_CORP_001` = `45.03%`; `1,943` Wave 1+2 survey responses; `5,600` project-month profitability rows totaling `€354.42M` net revenue; `1,200` leak-free churn feature rows with `40` quarterly churners; `19,156` anonymized Gold comments; `1,681` DQ audit rows with `0 FAIL`).
+- **Idempotency verification (`2026-07-19`):** Ran full single-day incremental pipeline twice — bit-exact row count match across all **38/38 Delta tables**.
+- **Streamlit 200-day `AppTest`:** `5` tabs, `24` metrics, `0` exceptions on the full 200-day dataset.
+
+---
+
+## PR #9 — `feat/reporting-dashboard` (`9bb4da0` / merge `9f55ad5`, 2026-12-03)
 
 Completed **Phase 5 — Reporting Layer (Streamlit + DuckDB `delta_scan`)** with all 4 required business & DQ views plus a curated anonymized Gold comments table so the dashboard never queries operational Silver or Bronze tables.
 

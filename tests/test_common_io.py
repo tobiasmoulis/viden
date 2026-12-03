@@ -17,6 +17,7 @@ from spark_jobs.common.io import (
     read_landing_partition,
     write_delta_overwrite,
     write_delta_partition,
+    write_delta_partition_range,
     write_quarantine,
 )
 
@@ -111,6 +112,18 @@ def test_write_delta_partition_idempotency_and_isolation(spark, tmp_path: Path) 
     write_delta_partition(spark, empty_day1, target, "2026-01-01")
     after_clear = spark.read.format("delta").load(target)
     assert {(r["id"], r["_batch_date"]) for r in after_clear.collect()} == {("C", date(2026, 1, 2))}
+
+    # Range replacement replaces [2026-01-01, 2026-01-02] atomically without affecting 2026-01-03.
+    day3 = spark.createDataFrame([("D", date(2026, 1, 3))], schema)
+    write_delta_partition(spark, day3, target, "2026-01-03")
+    range_df = spark.createDataFrame([("R1", date(2026, 1, 1)), ("R2", date(2026, 1, 2))], schema)
+    write_delta_partition_range(spark, range_df, target, "2026-01-01", "2026-01-02")
+    after_range = spark.read.format("delta").load(target)
+    assert {(r["id"], r["_batch_date"]) for r in after_range.collect()} == {
+        ("R1", date(2026, 1, 1)),
+        ("R2", date(2026, 1, 2)),
+        ("D", date(2026, 1, 3)),
+    }
 
 
 def test_write_delta_overwrite_and_write_quarantine(spark, tmp_path: Path) -> None:

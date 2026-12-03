@@ -113,28 +113,41 @@ def write_delta_overwrite(
     writer.save(target_path)
 
 
-def write_delta_partition(
+def write_delta_partition_range(
     spark: SparkSession,
     df: DataFrame,
     target_path: str,
-    batch_date: str | date,
+    start_date: str | date,
+    end_date: str | date,
     *,
     partition_col: str = "_batch_date",
     merge_schema: bool = False,
 ) -> None:
-    """Idempotently replace a single `_batch_date` partition in a Delta table.
+    """Idempotently replace a contiguous `[start_date, end_date]` partition range in Delta.
 
     - If the target table does not exist yet, creates it partitioned by `partition_col`.
-    - If it exists and `df` is non-empty, replaces only `partition_col = DATE '<batch_date>'`
+    - If it exists and `df` is non-empty, replaces only rows matching the range predicate
       atomically via `replaceWhere` (with optional additive `mergeSchema`).
-    - If it exists and `df` is empty, deletes any stale rows for `batch_date`.
+    - If it exists and `df` is empty, deletes any stale rows in the range.
     """
     col_name = _validate_identifier(partition_col)
     if col_name not in df.columns:
         raise ValueError(f"DataFrame must contain partition column {col_name!r}")
 
-    iso_date = parse_batch_date(batch_date).isoformat()
-    predicate = f"{col_name} = DATE '{iso_date}'"
+    start_parsed = parse_batch_date(start_date)
+    end_parsed = parse_batch_date(end_date)
+    if start_parsed > end_parsed:
+        raise ValueError(
+            f"start_date ({start_parsed.isoformat()}) must be <= "
+            f"end_date ({end_parsed.isoformat()})"
+        )
+
+    start_iso = start_parsed.isoformat()
+    end_iso = end_parsed.isoformat()
+    if start_iso == end_iso:
+        predicate = f"{col_name} = DATE '{end_iso}'"
+    else:
+        predicate = f"{col_name} >= DATE '{start_iso}' AND {col_name} <= DATE '{end_iso}'"
 
     if DeltaTable.isDeltaTable(spark, target_path):
         if df.isEmpty():
@@ -148,6 +161,50 @@ def write_delta_partition(
         (df.write.format("delta").mode("overwrite").partitionBy(col_name).save(target_path))
 
 
+def write_delta_partition(
+    spark: SparkSession,
+    df: DataFrame,
+    target_path: str,
+    batch_date: str | date,
+    *,
+    partition_col: str = "_batch_date",
+    merge_schema: bool = False,
+) -> None:
+    """Idempotently replace a single `_batch_date` partition in a Delta table."""
+    write_delta_partition_range(
+        spark,
+        df,
+        target_path,
+        batch_date,
+        batch_date,
+        partition_col=partition_col,
+        merge_schema=merge_schema,
+    )
+
+
+def write_quarantine_range(
+    spark: SparkSession,
+    quarantine_df: DataFrame,
+    quarantine_path: str,
+    start_date: str | date,
+    end_date: str | date,
+) -> None:
+    """Write invalid Silver rows for `[start_date, end_date]` idempotently to quarantine."""
+    required = {"dq_reasons", "_batch_date"}
+    missing = required - set(quarantine_df.columns)
+    if missing:
+        raise ValueError(f"Quarantine DataFrame missing required columns: {sorted(missing)}")
+    write_delta_partition_range(
+        spark,
+        quarantine_df,
+        quarantine_path,
+        start_date,
+        end_date,
+        partition_col="_batch_date",
+        merge_schema=True,
+    )
+
+
 def write_quarantine(
     spark: SparkSession,
     quarantine_df: DataFrame,
@@ -155,15 +212,4 @@ def write_quarantine(
     batch_date: str | date,
 ) -> None:
     """Write invalid Silver rows idempotently to `silver_quarantine/<table>`."""
-    required = {"dq_reasons", "_batch_date"}
-    missing = required - set(quarantine_df.columns)
-    if missing:
-        raise ValueError(f"Quarantine DataFrame missing required columns: {sorted(missing)}")
-    write_delta_partition(
-        spark,
-        quarantine_df,
-        quarantine_path,
-        batch_date,
-        partition_col="_batch_date",
-        merge_schema=True,
-    )
+    write_quarantine_range(spark, quarantine_df, quarantine_path, batch_date, batch_date)
