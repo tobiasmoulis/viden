@@ -33,6 +33,13 @@ EXPECTED_TABLES: list[tuple[str, str, str]] = [
     ("Gold", "gold/gold_hr_enps_analytics", "eNPS, Q02-Q10 drivers & attrition rates"),
     ("Gold", "gold/gold_employee_churn_features", "Leak-free Day 17 ML churn feature table"),
     ("Gold", "gold/gold_hr_survey_comments", "Anonymized curated written survey comments"),
+    (
+        "Gold (Bonus ML)",
+        "gold/gold_churn_model_metrics",
+        "Spark MLlib churn model ROC-AUC & PR-AUC",
+    ),
+    ("Gold (Bonus ML)", "gold/gold_churn_feature_importance", "Ranked ML churn risk drivers"),
+    ("Gold (Bonus ML)", "gold/gold_churn_predictions", "Employee churn risk probabilities & tiers"),
     ("DQ Audit", "dq/dq_audit_results", "Pipeline data quality audit log"),
 ]
 
@@ -65,9 +72,9 @@ def render_overview_tab(
     )
 
     ready_gold = sum(
-        1 for layer, rel, _ in EXPECTED_TABLES if layer == "Gold" and table_exists(rel)
+        1 for layer, rel, _ in EXPECTED_TABLES if layer.startswith("Gold") and table_exists(rel)
     )
-    total_gold = sum(1 for layer, _, _ in EXPECTED_TABLES if layer == "Gold")
+    total_gold = sum(1 for layer, _, _ in EXPECTED_TABLES if layer.startswith("Gold"))
     total_q_rows = int(q_daily_df["quarantined_rows"].sum()) if not q_daily_df.empty else 0
     total_net_rev = (
         float(prof_df["net_revenue_eur"].sum())
@@ -152,6 +159,9 @@ def main() -> None:
     hr_df = _load_table("gold/gold_hr_enps_analytics")
     churn_df = _load_table("gold/gold_employee_churn_features")
     comments_df = _load_table("gold/gold_hr_survey_comments")
+    ml_metrics_df = _load_table("gold/gold_churn_model_metrics")
+    ml_imp_df = _load_table("gold/gold_churn_feature_importance")
+    ml_pred_df = _load_table("gold/gold_churn_predictions")
     audit_df = _load_table("dq/dq_audit_results")
     q_daily_df = _load_quarantine_daily()
     q_reasons_df = _load_quarantine_reasons()
@@ -173,7 +183,7 @@ def main() -> None:
         render_finance_tab(prof_df, dept_df)
 
     with tab_hr:
-        render_hr_tab(hr_df, churn_df, comments_df)
+        render_hr_tab(hr_df, churn_df, comments_df, ml_metrics_df, ml_imp_df, ml_pred_df)
 
     with tab_crm:
         render_crm_tab(crm_df)
