@@ -710,6 +710,11 @@ def test_gold_hr_enps_analytics_formula_drivers_attrition_and_empty_prewave(
     assert row["voluntary_attrition_rate"] == pytest.approx(0.25)
     assert row["involuntary_attrition_rate"] == pytest.approx(0.25)
 
+    comments_df = spark.read.format("delta").load(join_path(lh, "gold", "gold_hr_survey_comments"))
+    assert "full_name" not in comments_df.columns
+    assert comments_df.count() == 1
+    assert comments_df.first()["written_answer"] == "Nice"
+
 
 def test_gold_employee_churn_features_zero_leakage_and_strict_gold_gate(
     spark, tmp_path: Path

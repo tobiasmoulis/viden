@@ -1,6 +1,9 @@
-"""Gold data mart builder for `gold_hr_enps_analytics`.
+"""Gold data mart builder for `gold_hr_enps_analytics` (and `gold_hr_survey_comments`).
 
-Grain / Primary Key: `(department, seniority_level, work_mode, survey_wave)`.
+Grain / Primary Key:
+- `gold_hr_enps_analytics`: `(department, seniority_level, work_mode, survey_wave)`
+- `gold_hr_survey_comments`: anonymized curated Gold comments table (no PII `full_name`)
+  powering filterable written employee feedback in the HR Reporting tab without reading Silver.
 
 Metrics (per `docs/architecture.md` Section 3.3 & `docs/SANITY_CHECKS.md` §2.1):
 - `respondent_count`: total valid survey respondents in the cohort and wave
@@ -18,6 +21,7 @@ import uuid
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
+    DateType,
     DoubleType,
     IntegerType,
     LongType,
@@ -81,6 +85,36 @@ GOLD_HR_ENPS_ANALYTICS_SCHEMA = StructType(
     ]
 )
 
+GOLD_HR_SURVEY_COMMENTS_COLUMNS = [
+    "survey_wave",
+    "submitted_date",
+    "department",
+    "seniority_level",
+    "work_mode",
+    "enps_category",
+    "question_id",
+    "dimension",
+    "numeric_score",
+    "written_answer",
+    "_gold_updated_at",
+]
+
+GOLD_HR_SURVEY_COMMENTS_SCHEMA = StructType(
+    [
+        StructField("survey_wave", IntegerType(), True),
+        StructField("submitted_date", DateType(), True),
+        StructField("department", StringType(), True),
+        StructField("seniority_level", StringType(), True),
+        StructField("work_mode", StringType(), True),
+        StructField("enps_category", StringType(), True),
+        StructField("question_id", StringType(), True),
+        StructField("dimension", StringType(), True),
+        StructField("numeric_score", IntegerType(), True),
+        StructField("written_answer", StringType(), True),
+        StructField("_gold_updated_at", TimestampType(), True),
+    ]
+)
+
 
 def build_hr_enps_analytics(
     spark: SparkSession,
@@ -88,7 +122,7 @@ def build_hr_enps_analytics(
     lakehouse_root: str | None = None,
     run_id: str | None = None,
 ) -> DataFrame:
-    """Build `gold/gold_hr_enps_analytics` idempotently up to `batch_date`."""
+    """Build `gold/gold_hr_enps_analytics` and `gold/gold_hr_survey_comments` up to `batch_date`."""
     iso_date = parse_batch_date(batch_date).isoformat()
     batch_lit = F.to_date(F.lit(iso_date))
     resolved_lakehouse = get_lakehouse_root(lakehouse_root)
@@ -98,6 +132,7 @@ def build_hr_enps_analytics(
     answers_path = join_path(resolved_lakehouse, "silver", "silver_survey_answers")
     employees_path = join_path(resolved_lakehouse, "silver", "silver_employees_scd2")
     target_path = join_path(resolved_lakehouse, "gold", "gold_hr_enps_analytics")
+    comments_path = join_path(resolved_lakehouse, "gold", "gold_hr_survey_comments")
     audit_path = join_path(resolved_lakehouse, "dq", "dq_audit_results")
 
     responses_df = (
@@ -110,7 +145,9 @@ def build_hr_enps_analytics(
     input_response_count = responses_df.count()
     if input_response_count == 0:
         empty_df = spark.createDataFrame([], schema=GOLD_HR_ENPS_ANALYTICS_SCHEMA)
+        empty_comments_df = spark.createDataFrame([], schema=GOLD_HR_SURVEY_COMMENTS_SCHEMA)
         write_delta_overwrite(empty_df, target_path)
+        write_delta_overwrite(empty_comments_df, comments_path)
         persisted_df = spark.read.format("delta").load(target_path)
         dq_results = [
             check_expected_columns(
@@ -159,17 +196,18 @@ def build_hr_enps_analytics(
         "valid_from",
         "valid_to",
     )
-    resp_with_date = responses_df.withColumn("_submitted_date", F.to_date(F.col("submitted_at")))
+    resp_with_date = responses_df.withColumn("submitted_date", F.to_date(F.col("submitted_at")))
     resp_enriched_df = (
         resp_with_date.join(
             emp_pit,
             (resp_with_date["emp_id"] == emp_pit["_emp_id"])
-            & (resp_with_date["_submitted_date"] >= emp_pit["valid_from"])
-            & (resp_with_date["_submitted_date"] < emp_pit["valid_to"]),
+            & (resp_with_date["submitted_date"] >= emp_pit["valid_from"])
+            & (resp_with_date["submitted_date"] < emp_pit["valid_to"]),
             how="inner",
         )
         .select(
             "survey_id",
+            "submitted_date",
             "department",
             "seniority_level",
             "work_mode",
@@ -210,13 +248,22 @@ def build_hr_enps_analytics(
             .drop("_promoters", "_detractors")
         )
 
-        # 3. Compute Q02-Q10 driver means using conditional aggregation so schema is always fixed.
+        # 3. Compute Q02-Q10 driver means & anonymized Gold written-comment view.
         answers_df = (
             spark.read.format("delta")
             .load(answers_path)
             .filter(F.col("_batch_date") <= batch_lit)
-            .select("survey_id", "question_id", "numeric_score")
+            .select(
+                "survey_id",
+                "question_id",
+                "dimension",
+                "numeric_score",
+                "written_answer",
+                "has_written_comment",
+            )
         )
+        answers_with_cohort_df = answers_df.join(resp_enriched_df, on="survey_id", how="inner")
+
         driver_exprs = [
             F.round(
                 F.avg(
@@ -231,16 +278,16 @@ def build_hr_enps_analytics(
             .alias(col_name)
             for q_id, col_name in DRIVER_QUESTIONS
         ]
-        drivers_agg_df = (
-            answers_df.join(
-                resp_enriched_df.select(
-                    "survey_id", "department", "seniority_level", "work_mode", "survey_wave"
-                ),
-                on="survey_id",
-                how="inner",
+        drivers_agg_df = answers_with_cohort_df.groupBy(
+            "department", "seniority_level", "work_mode", "survey_wave"
+        ).agg(*driver_exprs)
+
+        gold_comments_df = (
+            answers_with_cohort_df.filter(
+                (F.col("has_written_comment") == F.lit(True)) & F.col("written_answer").isNotNull()
             )
-            .groupBy("department", "seniority_level", "work_mode", "survey_wave")
-            .agg(*driver_exprs)
+            .withColumn("_gold_updated_at", F.current_timestamp())
+            .select(*GOLD_HR_SURVEY_COMMENTS_COLUMNS)
         )
 
         # 4. Compute voluntary and involuntary attrition rates per cohort up to batch_date.
@@ -312,6 +359,7 @@ def build_hr_enps_analytics(
         )
 
         write_delta_overwrite(gold_df, target_path)
+        write_delta_overwrite(gold_comments_df, comments_path)
     finally:
         resp_enriched_df.unpersist()
 
@@ -385,7 +433,7 @@ def run(
     lakehouse_root: str | None = None,
     run_id: str | None = None,
 ) -> DataFrame:
-    """Build `gold/gold_hr_enps_analytics` and print summary counts."""
+    """Build `gold/gold_hr_enps_analytics` (and comments table) and print summary counts."""
     gold_df = build_hr_enps_analytics(
         spark,
         batch_date=batch_date,
