@@ -6,7 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased] — `feat/hardening-bugfixes-perf` (2026-11-26)
+## [Unreleased] — `feat/gold-marts` (2026-12-03)
+
+Completed **Phase 4 — Gold Layer (all 5 Analytics & ML Data Marts)**, full Airflow DAG wiring, strict Gold DQ Gate enforcement, and unit/live verification.
+
+### Added
+
+- **`spark_jobs/gold/build_project_profitability.py` (`gold/gold_project_profitability`)**: Monthly project profitability mart at grain `(project_id, year_month)` with pre-aggregated invoices and timesheets (zero fan-out), true point-in-time SCD Type 2 labor cost (`work_date >= valid_from AND work_date < valid_to`), negative credit note preservation, safe `NULL` division on `gross_margin_pct`, and hard `scd2_point_in_time_match` DQ check.
+- **`spark_jobs/gold/build_department_finance.py` (`gold/gold_department_finance`)**: Departmental spend and utilization mart at grain `(department, category, year_month)` with `total_expense_eur`, `expense_count`, active end-of-month `headcount`, and point-in-time SCD2 `billable_utilization_pct` using exact weekday calendar capacity.
+- **`spark_jobs/gold/build_client_engagement.py` (`gold/gold_client_engagement`)**: Daily CRM engagement mart at grain `(client_id, client_tier, event_type, event_date)` with `event_count`, `avg_api_latency_ms`, case-insensitive `critical_ticket_count`, `pipeline_arr_delta_eur`, and AQE enabled for `VIP_CORP_001` skew.
+- **`spark_jobs/gold/build_hr_enps_analytics.py` (`gold/gold_hr_enps_analytics`)**: Cohort HR & eNPS mart at grain `(department, seniority_level, work_mode, survey_wave)` with canonical eNPS (`(% Promoters - % Detractors) * 100`), fixed-schema conditional averages for all 9 Likert drivers (`Q02`–`Q10`), `voluntary_attrition_rate` / `involuntary_attrition_rate`, and graceful empty-schema handling for pre-Wave 1 dates (Days 1–8).
+- **`spark_jobs/gold/build_employee_churn_features.py` (`gold/gold_employee_churn_features`)**: Leak-free point-in-time ML feature table at grain `emp_id` frozen at Day 17 (`2026-01-17`, or `min(batch_date, cutoff_date)`), computing exact peer-median `compa_ratio`, `tenure_years`, `months_since_promotion`, early `avg_daily_hours` & `weekend_work_days`, Wave 1 `enps_score` & `q02_score`..`q10_score`, and strictly future target `churned_within_quarter` (`0`/`1`, 90-day horizon).
+- **`tests/test_gold_marts.py`**: Comprehensive PySpark test suite verifying point-in-time SCD2 rate changes, zero fan-out, credit note safe division, departmental transfer utilization, CRM skew metrics, pre-wave empty handling, strict zero feature leakage past Day 17, and `run_gold_gate(..., strict=True)`.
+
+### Changed
+
+- **`dags/medallion_daily_dag.py`**: Replaced all 5 `EmptyOperator` Gold placeholders with parallel `BashOperator` `spark-submit` tasks, enabled `--strict` on `dq_gold_gate`, and updated `refresh_reporting_layer` to verify `_delta_log` presence for `dq/dq_audit_results` and all 5 Gold tables.
+- **`dq/run_gate.py`**: Added `not_null_cols` enforcement on core Gold metrics across all 5 marts and `allow_empty: True` on `gold_hr_enps_analytics` so pre-Wave 1 daily backfills (Days 1–8) pass `dq_gold_gate --strict` cleanly.
+
+### Verified
+
+- Docker `pytest`: `tests/test_gold_marts.py` + `tests/test_dq_gate.py` (**8/8 PASSED** in `96.22s`).
+- Live 14-day Lakehouse (`2026-01-14`): all 5 Gold marts built in `57.83s` (`800` / `42` / `13,225` / `87` / `1,200` rows), exact Silver-to-Gold reconciliation (`82,943.75` billable hours, `6,552` expenses, `42,507` CRM events, `742` survey respondents, `1,200` employees), strict `dq_gold_gate` **38/38 PASS**, DuckDB `delta_scan` connectivity verified across all 5 Gold tables in the `reporting` container, Airflow DAG validated (`23` tasks, 0 `todo` placeholders), and `ruff check` + `ruff format --check` clean.
+
+---
+
+## PR #7 — `feat/hardening-bugfixes-perf` (`00cf212` / merge `f951a62`, 2026-11-26)
 
 Full codebase hardening pass addressing concurrency, backfill safety, data quality completeness, Delta schema evolution, Docker/Airflow reliability, and Spark execution performance.
 

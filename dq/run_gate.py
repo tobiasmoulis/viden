@@ -118,22 +118,28 @@ GOLD_SPECS: tuple[dict, ...] = (
     {
         "table": "gold_project_profitability",
         "pk": ("project_id", "year_month"),
+        "not_null_cols": ("net_revenue_eur", "labor_cost_eur", "gross_margin_eur"),
     },
     {
         "table": "gold_department_finance",
         "pk": ("department", "category", "year_month"),
+        "not_null_cols": ("total_expense_eur", "expense_count"),
     },
     {
         "table": "gold_client_engagement",
         "pk": ("client_id", "client_tier", "event_type", "event_date"),
+        "not_null_cols": ("event_count",),
     },
     {
         "table": "gold_hr_enps_analytics",
         "pk": ("department", "seniority_level", "work_mode", "survey_wave"),
+        "allow_empty": True,
+        "not_null_cols": ("respondent_count", "enps_score"),
     },
     {
         "table": "gold_employee_churn_features",
         "pk": ("emp_id",),
+        "not_null_cols": ("compa_ratio", "churned_within_quarter"),
     },
 )
 
@@ -487,16 +493,17 @@ def run_gold_gate(
             continue
 
         df = spark.read.format("delta").load(path)
-        results.append(
-            check_non_empty_partition(
-                df,
-                run_id=resolved_run_id,
-                batch_date=iso_date,
-                layer="gold",
-                table_name=table,
-                severity="ERROR",
+        if not spec.get("allow_empty", False):
+            results.append(
+                check_non_empty_partition(
+                    df,
+                    run_id=resolved_run_id,
+                    batch_date=iso_date,
+                    layer="gold",
+                    table_name=table,
+                    severity="ERROR",
+                )
             )
-        )
         pk_cols: Sequence[str] = spec["pk"]
         for pk_col in pk_cols:
             results.append(
@@ -510,6 +517,19 @@ def run_gold_gate(
                     severity="ERROR",
                 )
             )
+        for col_name in spec.get("not_null_cols", ()):
+            if col_name in df.columns:
+                results.append(
+                    check_not_null(
+                        df,
+                        col_name,
+                        run_id=resolved_run_id,
+                        batch_date=iso_date,
+                        layer="gold",
+                        table_name=table,
+                        severity="ERROR",
+                    )
+                )
         results.append(
             check_unique_key(
                 df,

@@ -5,11 +5,10 @@ Wired end-to-end for:
 - All 5 Bronze ingestion jobs (`bronze_ingest`)
 - All 8 Silver transformation jobs (`clients`, `projects`, `employees_scd2`,
   `fx_rates`, `timesheets`, `invoices_expenses`, `crm_events`, `surveys`)
-- Centralized DQ gates (`dq_bronze_gate`, `dq_silver_gate`, `dq_gold_gate`)
+- All 5 Gold data mart jobs (`gold_project_profitability`, `gold_department_finance`,
+  `gold_client_engagement`, `gold_hr_enps_analytics`, `gold_employee_churn_features`)
+- Centralized DQ gates (`dq_bronze_gate`, `dq_silver_gate`, `dq_gold_gate --strict`)
 - Reporting Delta log readiness check (`refresh_reporting_layer`)
-
-Remaining Gold mart tasks remain scaffolded as `EmptyOperator` placeholders
-until their feature PRs are merged.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from datetime import datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from airflow.operators.empty import EmptyOperator
 from airflow.utils.task_group import TaskGroup
 
 logger = logging.getLogger(__name__)
@@ -211,30 +209,64 @@ with DAG(
     )
 
     with TaskGroup(group_id="gold_marts") as gold_marts:
-        # TODO: Replace placeholders with parallel Gold mart PySpark tasks.
-        gold_project_profitability_todo = EmptyOperator(task_id="gold_project_profitability_todo")
-        gold_department_finance_todo = EmptyOperator(task_id="gold_department_finance_todo")
-        gold_client_engagement_todo = EmptyOperator(task_id="gold_client_engagement_todo")
-        gold_hr_enps_analytics_todo = EmptyOperator(task_id="gold_hr_enps_analytics_todo")
-        gold_employee_churn_features_todo = EmptyOperator(
-            task_id="gold_employee_churn_features_todo"
+        gold_project_profitability = BashOperator(
+            task_id="gold_project_profitability",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_project_profitability.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
+        gold_department_finance = BashOperator(
+            task_id="gold_department_finance",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_department_finance.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
+        gold_client_engagement = BashOperator(
+            task_id="gold_client_engagement",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_client_engagement.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
+        gold_hr_enps_analytics = BashOperator(
+            task_id="gold_hr_enps_analytics",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_hr_enps_analytics.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
+        gold_employee_churn_features = BashOperator(
+            task_id="gold_employee_churn_features",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_employee_churn_features.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
         )
 
     dq_gold_gate = BashOperator(
         task_id="dq_gold_gate",
         bash_command=_spark_submit_cmd(
             "/opt/workspace/dq/run_gate.py",
-            '--layer gold --batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            '--layer gold --batch-date "{{ ds }}" --run-id "{{ run_id }}" --strict',
         ),
     )
 
-    # Verify Delta log availability for reporting tables (add mandatory gold/* checks as built).
     refresh_reporting_layer = BashOperator(
         task_id="refresh_reporting_layer",
         bash_command=(
             'LAKEHOUSE="${LAKEHOUSE_ROOT:-/opt/workspace/lakehouse}" && '
-            'test -d "${LAKEHOUSE}/dq/dq_audit_results/_delta_log" '
-            '|| { echo "Missing dq_audit_results Delta log"; exit 1; } && '
+            "for rel in "
+            '"dq/dq_audit_results" '
+            '"gold/gold_project_profitability" '
+            '"gold/gold_department_finance" '
+            '"gold/gold_client_engagement" '
+            '"gold/gold_hr_enps_analytics" '
+            '"gold/gold_employee_churn_features"; do '
+            'test -d "${LAKEHOUSE}/${rel}/_delta_log" '
+            '|| { echo "Missing Delta log for ${rel}"; exit 1; }; '
+            "done && "
             'echo "Reporting layer Delta tables verified under ${LAKEHOUSE}"'
         ),
     )
