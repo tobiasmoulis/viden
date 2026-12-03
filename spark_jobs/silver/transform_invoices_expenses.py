@@ -35,8 +35,8 @@ from dq.framework import (
 from spark_jobs.common.io import (
     clean_str,
     parse_batch_date,
-    write_delta_partition,
-    write_quarantine,
+    write_delta_partition_range,
+    write_quarantine_range,
 )
 from spark_jobs.common.spark_session import (
     get_lakehouse_root,
@@ -101,9 +101,12 @@ def transform_invoices(
     batch_date: str,
     lakehouse_root: str | None = None,
     run_id: str | None = None,
+    *,
+    start_batch_date: str | None = None,
 ) -> tuple[DataFrame, DataFrame]:
-    """Transform `bronze/invoices` for `batch_date` into `silver_invoices` & quarantine."""
+    """Transform `bronze/invoices` for `batch_date` (or range) into `silver_invoices`."""
     iso_date = parse_batch_date(batch_date).isoformat()
+    start_iso = parse_batch_date(start_batch_date).isoformat() if start_batch_date else iso_date
     resolved_lakehouse = get_lakehouse_root(lakehouse_root)
     resolved_run_id = run_id or f"manual-{iso_date}-{uuid.uuid4().hex[:8]}"
 
@@ -113,11 +116,10 @@ def transform_invoices(
     quarantine_path = join_path(resolved_lakehouse, "silver_quarantine", "invoices")
     audit_path = join_path(resolved_lakehouse, "dq", "dq_audit_results")
 
-    bronze_df = (
-        spark.read.format("delta")
-        .load(bronze_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
+    date_filter = (F.col("_batch_date") >= F.to_date(F.lit(start_iso))) & (
+        F.col("_batch_date") <= F.to_date(F.lit(iso_date))
     )
+    bronze_df = spark.read.format("delta").load(bronze_path).filter(date_filter)
 
     normalized_df = bronze_df.select(
         clean_str("inv_id").alias("inv_id"),
@@ -174,7 +176,7 @@ def transform_invoices(
             "_is_orphan_project", "_raw_issued_at", "_raw_paid_at"
         )
 
-        dedup_window = Window.partitionBy("inv_id").orderBy(
+        dedup_window = Window.partitionBy("_batch_date", "inv_id").orderBy(
             F.col("_ingested_at").desc(),
             F.col("amount").asc(),
         )
@@ -209,21 +211,13 @@ def transform_invoices(
             .select(*SILVER_INVOICES_COLUMNS)
         )
 
-        write_delta_partition(spark, valid_df, silver_path, iso_date)
-        write_quarantine(spark, quarantine_df, quarantine_path, iso_date)
+        write_delta_partition_range(spark, valid_df, silver_path, start_iso, iso_date)
+        write_quarantine_range(spark, quarantine_df, quarantine_path, start_iso, iso_date)
     finally:
         evaluated_df.unpersist()
 
-    persisted_batch_df = (
-        spark.read.format("delta")
-        .load(silver_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
-    persisted_quarantine_df = (
-        spark.read.format("delta")
-        .load(quarantine_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
+    persisted_batch_df = spark.read.format("delta").load(silver_path).filter(date_filter)
+    persisted_quarantine_df = spark.read.format("delta").load(quarantine_path).filter(date_filter)
     valid_count = persisted_batch_df.count()
     quarantined_count = persisted_quarantine_df.count()
 
@@ -297,9 +291,12 @@ def transform_expenses(
     batch_date: str,
     lakehouse_root: str | None = None,
     run_id: str | None = None,
+    *,
+    start_batch_date: str | None = None,
 ) -> tuple[DataFrame, DataFrame]:
-    """Transform `bronze/expenses` for `batch_date` into `silver_expenses` & quarantine."""
+    """Transform `bronze/expenses` for `batch_date` (or range) into `silver_expenses`."""
     iso_date = parse_batch_date(batch_date).isoformat()
+    start_iso = parse_batch_date(start_batch_date).isoformat() if start_batch_date else iso_date
     resolved_lakehouse = get_lakehouse_root(lakehouse_root)
     resolved_run_id = run_id or f"manual-{iso_date}-{uuid.uuid4().hex[:8]}"
 
@@ -308,11 +305,10 @@ def transform_expenses(
     quarantine_path = join_path(resolved_lakehouse, "silver_quarantine", "expenses")
     audit_path = join_path(resolved_lakehouse, "dq", "dq_audit_results")
 
-    bronze_df = (
-        spark.read.format("delta")
-        .load(bronze_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
+    date_filter = (F.col("_batch_date") >= F.to_date(F.lit(start_iso))) & (
+        F.col("_batch_date") <= F.to_date(F.lit(iso_date))
     )
+    bronze_df = spark.read.format("delta").load(bronze_path).filter(date_filter)
 
     normalized_df = bronze_df.select(
         clean_str("exp_id").alias("exp_id"),
@@ -338,7 +334,7 @@ def transform_expenses(
         & F.col("currency").isNotNull()
         & F.col("expense_date").isNotNull()
     )
-    dedup_window = Window.partitionBy("exp_id").orderBy(
+    dedup_window = Window.partitionBy("_batch_date", "exp_id").orderBy(
         F.when(is_valid_expense, F.lit(0)).otherwise(F.lit(1)).asc(),
         F.col("amount").asc_nulls_last(),
         F.col("currency").asc_nulls_last(),
@@ -393,21 +389,13 @@ def transform_expenses(
             .select(*SILVER_EXPENSES_COLUMNS)
         )
 
-        write_delta_partition(spark, valid_df, silver_path, iso_date)
-        write_quarantine(spark, quarantine_df, quarantine_path, iso_date)
+        write_delta_partition_range(spark, valid_df, silver_path, start_iso, iso_date)
+        write_quarantine_range(spark, quarantine_df, quarantine_path, start_iso, iso_date)
     finally:
         evaluated_df.unpersist()
 
-    persisted_batch_df = (
-        spark.read.format("delta")
-        .load(silver_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
-    persisted_quarantine_df = (
-        spark.read.format("delta")
-        .load(quarantine_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
+    persisted_batch_df = spark.read.format("delta").load(silver_path).filter(date_filter)
+    persisted_quarantine_df = spark.read.format("delta").load(quarantine_path).filter(date_filter)
     valid_count = persisted_batch_df.count()
     quarantined_count = persisted_quarantine_df.count()
 

@@ -38,8 +38,8 @@ from dq.framework import (
 from spark_jobs.common.io import (
     clean_str,
     parse_batch_date,
-    write_delta_partition,
-    write_quarantine,
+    write_delta_partition_range,
+    write_quarantine_range,
 )
 from spark_jobs.common.spark_session import (
     get_lakehouse_root,
@@ -127,12 +127,14 @@ def transform_crm_events(
     run_id: str | None = None,
     *,
     skew_strategy: str = "broadcast",
+    start_batch_date: str | None = None,
 ) -> tuple[DataFrame, DataFrame]:
-    """Build `silver/silver_crm_events` for `batch_date` with explicit skew mitigation."""
+    """Build `silver/silver_crm_events` for `batch_date` (or range) with skew mitigation."""
     if skew_strategy not in ("broadcast", "sort_merge"):
         raise ValueError(f"Unsupported skew_strategy: {skew_strategy!r}")
 
     iso_date = parse_batch_date(batch_date).isoformat()
+    start_iso = parse_batch_date(start_batch_date).isoformat() if start_batch_date else iso_date
     resolved_lakehouse = get_lakehouse_root(lakehouse_root)
     resolved_run_id = run_id or f"manual-{iso_date}-{uuid.uuid4().hex[:8]}"
 
@@ -149,11 +151,10 @@ def transform_crm_events(
         spark.conf.set("spark.sql.adaptive.enabled", "false")
         spark.conf.set("spark.sql.adaptive.skewJoin.enabled", "false")
 
-    bronze_df = (
-        spark.read.format("delta")
-        .load(bronze_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
+    date_filter = (F.col("_batch_date") >= F.to_date(F.lit(start_iso))) & (
+        F.col("_batch_date") <= F.to_date(F.lit(iso_date))
     )
+    bronze_df = spark.read.format("delta").load(bronze_path).filter(date_filter)
 
     normalized_df = bronze_df.select(
         clean_str("event_id").alias("event_id"),
@@ -212,7 +213,7 @@ def transform_crm_events(
     try:
         quarantine_df = evaluated_df.filter(F.size("dq_reasons") > 0).drop("_client_matched")
 
-        dedup_window = Window.partitionBy("event_id").orderBy(
+        dedup_window = Window.partitionBy("_batch_date", "event_id").orderBy(
             F.col("event_timestamp").desc(),
             F.col("_ingested_at").desc(),
             F.col("payload_raw").asc_nulls_last(),
@@ -262,21 +263,13 @@ def transform_crm_events(
             F.current_timestamp().alias("_silver_updated_at"),
         )
 
-        write_delta_partition(spark, silver_df, silver_path, iso_date)
-        write_quarantine(spark, quarantine_df, quarantine_path, iso_date)
+        write_delta_partition_range(spark, silver_df, silver_path, start_iso, iso_date)
+        write_quarantine_range(spark, quarantine_df, quarantine_path, start_iso, iso_date)
     finally:
         evaluated_df.unpersist()
 
-    persisted_batch_df = (
-        spark.read.format("delta")
-        .load(silver_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
-    persisted_quarantine_df = (
-        spark.read.format("delta")
-        .load(quarantine_path)
-        .filter(F.col("_batch_date") == F.to_date(F.lit(iso_date)))
-    )
+    persisted_batch_df = spark.read.format("delta").load(silver_path).filter(date_filter)
+    persisted_quarantine_df = spark.read.format("delta").load(quarantine_path).filter(date_filter)
     valid_count = persisted_batch_df.count()
     quarantined_count = persisted_quarantine_df.count()
 

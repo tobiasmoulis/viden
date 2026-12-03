@@ -1,6 +1,6 @@
 # Lakehouse Architecture Design Document
 
-> **Phase 0 Baseline:** This document establishes the shared data contracts, SCD Type 2 convention, tie-breaker policies, partitioning rules, and DQ gate specifications derived directly from [`STUDENT_ASSIGNMENT.md`](./STUDENT_ASSIGNMENT.md) and [`SANITY_CHECKS.md`](./SANITY_CHECKS.md). Section 5 (Spark UI skew benchmarks & screenshots) will be completed in Phase 3 upon running `transform_crm_events.py`.
+> **Implementation Status (Complete — 200-Day Verified):** All Bronze (10), Silver (11 + Quarantine), Gold (5 marts + curated anonymized survey comments), centralized DQ gates, Airflow DAG, Spark UI skew evidence, and 4-tab Streamlit Reporting Layer are implemented and verified across the full 200-day dataset (`2026-01-01` – `2026-07-19`).
 
 ---
 
@@ -75,8 +75,8 @@ All tables are stored in **Delta Lake** format under `LAKEHOUSE_ROOT` (`/opt/wor
 | **Silver (Dimensions & FX)** | `lakehouse/silver/<table>` | None | Full overwrite (`silver_clients`, `silver_projects`, `silver_survey_questions`, `silver_fx_rates_daily`, `silver_employees_scd2`) |
 | **Silver (Daily Facts & Surveys)** | `lakehouse/silver/<table>` | `_batch_date` | Atomic partition replace via `replaceWhere` (`write_delta_partition`) |
 | **Silver Quarantine** | `lakehouse/silver_quarantine/<table>` | `_batch_date` | Atomic partition replace / delete on empty (`write_quarantine`) |
-| **Gold (5 Marts)** | `lakehouse/gold/<table>` | None | Full idempotent overwrite (`write_delta_overwrite`) recomputed up to `batch_date` |
-| **DQ Audit** | `lakehouse/dq/dq_audit_results` | `batch_date` | Delete `(batch_date, layer, table_name)` + append (`write_audit_results`) |
+| **Gold (5 Marts + Comments)** | `lakehouse/gold/<table>` | None | Full idempotent overwrite (`write_delta_overwrite`) recomputed up to `batch_date` |
+| **DQ Audit** | `lakehouse/dq/dq_audit_results` | `batch_date` | Atomic Delta `MERGE` on `(batch_date, layer, table_name, check_name)` with concurrency retry/backoff (`write_audit_results`) |
 
 ---
 
@@ -131,6 +131,7 @@ Every Silver quarantine table (`silver_quarantine/<table>`) preserves the source
 | `gold_client_engagement` | `(client_id, client_tier, event_type, event_date)` | `client_id`, `client_tier`, `event_type`, `event_date`, `event_count`, `avg_api_latency_ms`, `critical_ticket_count`, `pipeline_arr_delta_eur` |
 | `gold_hr_enps_analytics` | `(department, seniority_level, work_mode, survey_wave)` | `department`, `seniority_level`, `work_mode`, `survey_wave`, `respondent_count`, `enps_score`, `avg_work_life_balance` (`Q02`) .. `avg_recognition` (`Q10`), `voluntary_attrition_rate`, `involuntary_attrition_rate` |
 | `gold_employee_churn_features` | `emp_id` (leak-free cut at Day 17 / Wave 1) | `emp_id`, `department`, `seniority_level`, `compa_ratio`, `tenure_years`, `months_since_promotion`, `work_mode`, `distance_km`, `manager_id`, `avg_daily_hours`, `weekend_work_days`, `enps_score`, `q02_score` .. `q10_score`, `churned_within_quarter` |
+| `gold_hr_survey_comments` *(curated)* | Anonymized comment rows (no PII `full_name`) | `survey_wave`, `submitted_date`, `department`, `seniority_level`, `work_mode`, `enps_category`, `question_id`, `dimension`, `numeric_score`, `written_answer` (enables Gold-only comment filtering in Streamlit) |
 
 ---
 
@@ -157,7 +158,7 @@ All deduplication uses `Window.partitionBy(<business_key>).orderBy(...)` with `r
 | Dataset | Business Key | Tie-Breaker Ordering Rule | Rationale |
 | :--- | :--- | :--- | :--- |
 | `timesheets` | `ts_id` | `CASE WHEN project_id IS NOT NULL AND hours > 0 AND hours <= 24 THEN 0 ELSE 1 END ASC`, `hours ASC`, `project_id ASC NULLS LAST`, `_ingested_at DESC` | Preserves a valid record when paired with a corrupted near-duplicate, and deterministically picks the lowest valid positive hours when two valid values conflict. |
-| `expenses` | `exp_id` | `amount ASC`, `currency ASC`, `department ASC`, `category ASC`, `_ingested_at DESC` | Deterministic lowest-amount tie-breaker across near-duplicate expense rows with differing amounts. |
+| `expenses` | `exp_id` | `CASE WHEN valid_positive_expense THEN 0 ELSE 1 END ASC`, `amount ASC`, `currency ASC`, `department ASC`, `category ASC`, `_ingested_at DESC` | Preserves a valid positive-amount record over a corrupted near-duplicate, with deterministic lowest-amount tie-breaking. |
 | `employee_surveys` | `survey_id` | `submitted_at DESC`, `enps_score DESC`, `_ingested_at DESC` | Keeps the latest submission for a duplicated `survey_id` with deterministic secondary ordering. |
 
 ---
