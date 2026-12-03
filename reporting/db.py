@@ -1,4 +1,4 @@
-"""DuckDB helper utilities for reading Delta Lake tables in the Reporting Layer."""
+"""DuckDB helper utilities for reading Gold, DQ, and Quarantine Delta Lake tables."""
 
 from __future__ import annotations
 
@@ -7,6 +7,19 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
+
+QUARANTINE_TABLES: tuple[str, ...] = (
+    "clients",
+    "employees",
+    "projects",
+    "timesheets",
+    "invoices",
+    "expenses",
+    "crm_events",
+    "survey_questions",
+    "survey_responses",
+    "survey_answers",
+)
 
 
 def get_lakehouse_root() -> Path:
@@ -61,3 +74,70 @@ def read_delta_table(relative_path: str, limit: int | None = None) -> pd.DataFra
         query += f" LIMIT {int(limit)}"
     with _connect_with_delta() as conn:
         return conn.execute(query).df()
+
+
+def read_quarantine_daily_counts() -> pd.DataFrame:
+    """Return daily quarantined row counts across all existing `silver_quarantine/*` tables."""
+    empty = pd.DataFrame(columns=["table_name", "batch_date", "quarantined_rows"])
+    frames: list[pd.DataFrame] = []
+    with _connect_with_delta() as conn:
+        for table_name in QUARANTINE_TABLES:
+            rel_path = f"silver_quarantine/{table_name}"
+            if not table_exists(rel_path):
+                continue
+            scan = _delta_scan_sql(resolve_table_path(rel_path))
+            try:
+                df = conn.execute(
+                    f"""
+                    SELECT
+                        CAST(_batch_date AS DATE) AS batch_date,
+                        COUNT(*)::BIGINT AS quarantined_rows
+                    FROM {scan}
+                    GROUP BY 1
+                    """
+                ).df()
+                if not df.empty:
+                    df.insert(0, "table_name", table_name)
+                    frames.append(df)
+            except duckdb.Error:
+                continue
+    if not frames:
+        return empty
+    return pd.concat(frames, ignore_index=True)
+
+
+def read_quarantine_reason_breakdown() -> pd.DataFrame:
+    """Unnest `dq_reasons` across all existing `silver_quarantine/*` tables via DuckDB."""
+    empty = pd.DataFrame(columns=["table_name", "batch_date", "dq_reason", "row_count"])
+    frames: list[pd.DataFrame] = []
+    with _connect_with_delta() as conn:
+        for table_name in QUARANTINE_TABLES:
+            rel_path = f"silver_quarantine/{table_name}"
+            if not table_exists(rel_path):
+                continue
+            scan = _delta_scan_sql(resolve_table_path(rel_path))
+            try:
+                df = conn.execute(
+                    f"""
+                    SELECT
+                        CAST(batch_date AS DATE) AS batch_date,
+                        dq_reason,
+                        COUNT(*)::BIGINT AS row_count
+                    FROM (
+                        SELECT
+                            _batch_date AS batch_date,
+                            UNNEST(dq_reasons) AS dq_reason
+                        FROM {scan}
+                    )
+                    WHERE dq_reason IS NOT NULL
+                    GROUP BY 1, 2
+                    """
+                ).df()
+                if not df.empty:
+                    df.insert(0, "table_name", table_name)
+                    frames.append(df)
+            except duckdb.Error:
+                continue
+    if not frames:
+        return empty
+    return pd.concat(frames, ignore_index=True)

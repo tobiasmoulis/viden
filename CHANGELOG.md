@@ -6,7 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased] — `feat/gold-marts` (2026-12-03)
+## [Unreleased] — `feat/reporting-dashboard` (2026-12-03)
+
+Completed **Phase 5 — Reporting Layer (Streamlit + DuckDB `delta_scan`)** with all 4 required business & DQ views plus a curated anonymized Gold comments table so the dashboard never queries operational Silver or Bronze tables.
+
+### Added
+
+- **`reporting/views.py`**: Modular Plotly interactive views and pure testable transformation helpers covering all 4 required tabs (`1. Finance & Profitability`, `2. HR, Attrition & eNPS`, `3. CRM Engagement`, `4. Pipeline & DQ Health`) with interactive filters, KPI cards, and inline KPI formula definitions.
+- **Anonymized Gold survey comments (`gold/gold_hr_survey_comments` in `spark_jobs/gold/build_hr_enps_analytics.py`)**: Materializes non-empty written comments enriched with point-in-time cohort attributes (`department`, `seniority_level`, `work_mode`, `survey_wave`, `enps_category`) without PII (`full_name` omitted), enabling filterable written comments in Tab 2 while strictly preserving Gold-only Medallion isolation.
+- **`reporting/db.py` Quarantine DuckDB Helpers**: Added `read_quarantine_daily_counts()` and `read_quarantine_reason_breakdown()` (`UNNEST(dq_reasons)` across all `silver_quarantine/*` Delta tables) for Tab 4's ingestion-vs-quarantine and failure-rule visualizations.
+- **`tests/test_reporting.py`**: Unit tests covering project profitability rollups, `compa_ratio` bucketing, `VIP_CORP_001` traffic share, daily ingested vs. quarantined aggregation, and a static guardrail asserting `reporting/` never reads `bronze/*` or operational `silver/*`.
+
+### Changed
+
+- **`reporting/app.py`**: Upgraded the Home / Overview dashboard (KPI summary + 6 Gold tables + `dq_audit_results` + quarantine inventory), added `@st.cache_data(ttl=60)` caching with sidebar Refresh Data Cache button, wired all 4 interactive tabs, and migrated to Streamlit's non-deprecated `width="stretch"` API.
+
+### Verified
+
+- Headless Streamlit `AppTest` in `reporting` container: `5` tabs, `24` KPI metrics, `0` exceptions, `0` deprecation warnings; DuckDB verified `7,326` curated Gold comments and `6,771` unnested quarantine rule entries.
+- Live browser verification on `http://localhost:8501`: all 5 tabs, 16 Plotly charts, filterable written comments (`7,326` comments), and DQ Audit Log Explorer (`632` checks, `97.3%` pass rate, `0` FAILs) rendered cleanly.
+- `ruff check .` + `ruff format --check .` clean (`48` files), `docker compose config --quiet` OK, `tests/test_gold_marts.py` HR comments check & `tests/test_reporting.py` verified.
+
+---
+
+## PR #8 — `feat/gold-marts` (`55b6bc4` / merge `0a2e7ca`, 2026-12-03)
 
 Completed **Phase 4 — Gold Layer (all 5 Analytics & ML Data Marts)**, full Airflow DAG wiring, strict Gold DQ Gate enforcement, and unit/live verification.
 
