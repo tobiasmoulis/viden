@@ -78,6 +78,11 @@ docker compose exec spark-master spark-submit --master spark://spark-master:7077
 
 docker compose exec spark-master spark-submit --master spark://spark-master:7077 \
   /opt/workspace/dq/run_gate.py --layer gold --batch-date 2026-01-14 --strict
+
+# Bonus Phase 8: Train Spark MLlib churn model on 200-day leak-free Gold features
+docker compose exec spark-master sh -c \
+  'umask 000 && spark-submit --master spark://spark-master:7077 --driver-memory 2g \
+   /opt/workspace/spark_jobs/gold/train_churn_model.py --batch-date 2026-07-19'
 ```
 
 ### Running Tests & Linters

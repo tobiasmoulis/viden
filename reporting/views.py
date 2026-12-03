@@ -362,6 +362,9 @@ def render_hr_tab(
     hr_df: pd.DataFrame | None,
     churn_df: pd.DataFrame | None,
     comments_df: pd.DataFrame | None,
+    ml_metrics_df: pd.DataFrame | None = None,
+    ml_imp_df: pd.DataFrame | None = None,
+    ml_pred_df: pd.DataFrame | None = None,
 ) -> None:
     """Render Tab 2: HR, Attrition & eNPS Pulse."""
     st.subheader("2. HR, Attrition & eNPS Pulse")
@@ -547,6 +550,96 @@ def render_hr_tab(
             st.plotly_chart(fig_compa, width="stretch")
         else:
             st.info("Populate `gold_employee_churn_features` to view `compa_ratio` buckets.")
+
+    # Bonus ML Section: Predictive Churn Model (Spark MLlib)
+    if (
+        ml_metrics_df is not None
+        and not ml_metrics_df.empty
+        and ml_imp_df is not None
+        and not ml_imp_df.empty
+    ):
+        st.divider()
+        st.markdown("### Predictive Employee Churn Model (Bonus · Spark MLlib)")
+        val_metrics = ml_metrics_df[ml_metrics_df["split"] == "validation"].copy()
+        selected_rows = val_metrics[val_metrics["is_selected"]]
+        best = selected_rows.iloc[0] if not selected_rows.empty else val_metrics.iloc[0]
+
+        pred_f = None
+        high_risk_cnt = 0
+        if ml_pred_df is not None and not ml_pred_df.empty:
+            pred_f = ml_pred_df[
+                ml_pred_df["department"].isin(sel_depts)
+                & ml_pred_df["work_mode"].isin(sel_modes)
+                & ml_pred_df["seniority_level"].isin(sel_sens)
+            ].copy()
+            high_risk_cnt = int((pred_f["risk_tier"] == "High").sum())
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Selected MLlib Model", str(best["model_name"]))
+        m2.metric("Validation ROC-AUC", f"{float(best['roc_auc']):.4f}")
+        m3.metric("Validation PR-AUC", f"{float(best['pr_auc']):.4f}")
+        m4.metric(
+            "High-Risk Employees (Filtered)",
+            f"{high_risk_cnt:,}",
+            delta=f"{float(best['positive_rate']) * 100:.2f}% quarterly base rate",
+            delta_color="off",
+        )
+
+        ml_c1, ml_c2 = st.columns(2)
+        with ml_c1:
+            non_zero_imp = ml_imp_df[ml_imp_df["importance"] > 0]
+            imp_source = non_zero_imp if not non_zero_imp.empty else ml_imp_df
+            top_imp = imp_source.sort_values("rank").head(12).sort_values("importance")
+            fig_imp = px.bar(
+                top_imp,
+                x="importance",
+                y="feature_name",
+                orientation="h",
+                color="importance",
+                color_continuous_scale="Teal",
+                title=f"Top Churn Risk Drivers ({best['model_name']})",
+                labels={"importance": "Normalized Importance", "feature_name": ""},
+            )
+            fig_imp.update_layout(height=380, yaxis_title=None)
+            st.plotly_chart(fig_imp, width="stretch")
+
+        with ml_c2:
+            if pred_f is not None and not pred_f.empty:
+                tier_dept = (
+                    pred_f.groupby(["department", "risk_tier"], as_index=False)
+                    .size()
+                    .rename(columns={"size": "employees"})
+                )
+                fig_risk = px.bar(
+                    tier_dept,
+                    x="department",
+                    y="employees",
+                    color="risk_tier",
+                    category_orders={"risk_tier": ["High", "Medium", "Low"]},
+                    color_discrete_map={"High": "#E63946", "Medium": "#E9C46A", "Low": "#2A9D8F"},
+                    title="Predicted Churn Risk Tiers by Department",
+                    labels={"employees": "Employees", "department": "Department"},
+                )
+                fig_risk.update_layout(height=380)
+                st.plotly_chart(fig_risk, width="stretch")
+
+        with st.expander("Spark MLlib Model Comparison (Train vs. Validation)"):
+            comp_cols = [
+                "model_name",
+                "split",
+                "roc_auc",
+                "pr_auc",
+                "train_rows",
+                "val_rows",
+                "is_selected",
+            ]
+            st.dataframe(
+                ml_metrics_df[comp_cols].sort_values(
+                    ["split", "roc_auc"], ascending=[False, False]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
 
     # Row 3: Filterable Written Employee Comments (from curated Gold anonymized table)
     st.markdown("### Filterable Written Employee Comments (Anonymized Gold Curated Table)")

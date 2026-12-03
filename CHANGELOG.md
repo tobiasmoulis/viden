@@ -6,7 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased] — `feat/backfill-and-docs` (2026-12-03)
+## [Unreleased] — `feat/bonus-churn-ml` (2026-12-03)
+
+Completed **Phase 8 — Bonus (+10 pts): Spark MLlib Predictive Employee Churn Pipeline & HR Dashboard Integration**.
+
+### Added
+
+- **`spark_jobs/gold/train_churn_model.py`**: Leak-free Spark MLlib binary classification pipeline over `gold/gold_employee_churn_features` comparing 3 regularized class-weighted classifiers (`LogisticRegression`, `RandomForestClassifier`, `GBTClassifier`) on a deterministic 80/20 stratified split (preprocessing `Imputer`, `StringIndexer`, `OneHotEncoder`, `StandardScaler` fit strictly on the training split), persisting 3 Gold Delta tables (`gold/gold_churn_model_metrics`, `gold/gold_churn_feature_importance`, `gold/gold_churn_predictions` with percentile-ranked `High`/`Medium`/`Low` risk tiers) and hard DQ audit checks.
+- **`tests/test_churn_model.py`**: End-to-end PySpark MLlib unit test verifying median imputation on missing Wave 1 scores, ROC-AUC > `0.85` on synthetic signal, normalized feature importances, and valid probability/risk-tier outputs.
+
+### Changed
+
+- **`reporting/views.py` & `reporting/app.py`**: Surfaced the Bonus ML Churn section directly in Tab 2 (*HR, Attrition & eNPS*) — displaying winning model KPIs (`Validation ROC-AUC`, `PR-AUC`, High-Risk employee count), Top Churn Risk Drivers Plotly chart, Predicted Churn Risk Tiers by Department, and the full Train vs. Validation comparison table, reading strictly from Gold Delta tables via DuckDB.
+- **`docker/spark/Dockerfile`**: Added `numpy>=1.26.0` so `pyspark.ml` runs natively inside Spark containers without modifying `pyproject.toml` or `uv.lock`.
+- **`docs/runbook.md` & `README.md`**: Added Bonus MLlib churn model training command & results.
+
+### Verified
+
+- **200-day leak-free MLlib benchmark (`2026-07-19`, 1,200 employees / 40 quarterly churners):**
+  - Selected model: **`LogisticRegression`** (ElasticNet `regParam=0.5`, `elasticNetParam=0.3`) — **Validation ROC-AUC = `0.7037`** (Train `0.8244`), outperforming `RandomForest` (`0.6444`) and `GBTClassifier` (`0.5555`).
+  - Top 5 churn drivers: *Wave 1 eNPS Score (Q01)* (`53.2%`), *Months Since Last Promotion* (`21.7%`), *Q05 · Career Growth* (`12.7%`), *Compa-Ratio* (`10.2%`), *Q02 · Work-Life Balance* (`2.3%`).
+- `tests/test_churn_model.py` PASS, Streamlit `AppTest` (`5` tabs, `28` metrics, `0` exceptions), live browser check on `http://localhost:8501`, and `ruff check` + `ruff format --check` clean.
+
+---
+
+## PR #10 — `feat/backfill-and-docs` (`62aa35f` / merge `fd21860`, 2026-12-03)
 
 Completed **Phase 7 — Full 200-Day Backfill (`2026-01-01` – `2026-07-19`), Idempotency Verification, Holdout Readiness, and Final Documentation**.
 
